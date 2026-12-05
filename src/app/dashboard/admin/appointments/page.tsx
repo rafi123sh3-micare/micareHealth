@@ -939,22 +939,31 @@ export default function AdminAppointments() {
   }, []);
 
   useBarcodeScanner({
+    enabled: false,
     onScan: async (code) => {
-      const { supabase } = await import('@/lib/supabase');
-      const { data: patient } = await supabase
-        .from('patients')
-        .select('id')
-        .eq('bcode', code)
-        .maybeSingle();
-      if (patient) {
+      // Single-listener mode: the BarcodeScannerInput handles scans on this page.
+      try {
+        const res = await fetch(`/api/patient-by-bcode?code=${encodeURIComponent(code)}`);
+        if (!res.ok) {
+          console.warn('[admin-scan] lookup failed', res.status, 'code:', code);
+          toast.error('আবার চেষ্টা করুন!');
+          return;
+        }
+        const json = await res.json();
+        const patient = json?.patient;
+        if (!patient) {
+          toast.error('আবার চেষ্টা করুন!');
+          return;
+        }
         const due = await getPatientDue(patient.id);
         if (due > 0) {
           toast.error(`রোগীর বকেয়া ৳${due.toLocaleString()} আছে — আগে পরিশোধ নিন`);
           return;
         }
         window.open(`https://carescriptrx.vercel.app/dashboard/doctor/prescribe?patient_id=${patient.id}&source=micare`, '_blank');
-      } else {
-        toast.error('কোনো রোগী খুঁজে পাওয়া যায়নি');
+      } catch (err) {
+        console.error('[admin-scan] exception:', err, 'code:', code);
+        toast.error('আবার চেষ্টা করুন!');
       }
     },
   });
@@ -1731,6 +1740,7 @@ export default function AdminAppointments() {
                 onPatientFound={handleBarcodePatient}
                 onClear={handleBarcodeClear}
                 placeholder="বারকোড স্ক্যান করুন..."
+                autoFocus
               />
             </div>
           </div>

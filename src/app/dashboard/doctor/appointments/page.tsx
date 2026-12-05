@@ -692,14 +692,23 @@ const statusOrder: Record<string, number> = {
   }, []);
 
   useBarcodeScanner({
+    enabled: false,
     onScan: async (code) => {
-      const { supabase } = await import('@/lib/supabase');
-      const { data: patient } = await supabase
-        .from('patients')
-        .select('id')
-        .eq('bcode', code)
-        .maybeSingle();
-      if (patient) {
+      // Single-listener mode: the BarcodeScannerInput handles scans on this page.
+      // Kept as a fallback (disabled) for reference.
+      try {
+        const res = await fetch(`/api/patient-by-bcode?code=${encodeURIComponent(code)}`);
+        if (!res.ok) {
+          console.warn('[doctor-scan] lookup failed', res.status, 'code:', code);
+          toast.error('আবার চেষ্টা করুন!');
+          return;
+        }
+        const json = await res.json();
+        const patient = json?.patient;
+        if (!patient) {
+          toast.error('আবার চেষ্টা করুন!');
+          return;
+        }
         const { getPatientDue } = await import('@/lib/due');
         const due = await getPatientDue(patient.id);
         if (due > 0) {
@@ -707,8 +716,9 @@ const statusOrder: Record<string, number> = {
           return;
         }
         window.open(`https://carescriptrx.vercel.app/dashboard/doctor/prescribe?patient_id=${patient.id}&source=micare`, '_blank');
-      } else {
-        toast.error('কোনো রোগী খুঁজে পাওয়া যায়নি');
+      } catch (err) {
+        console.error('[doctor-scan] exception:', err, 'code:', code);
+        toast.error('আবার চেষ্টা করুন!');
       }
     },
   });
@@ -749,6 +759,17 @@ const statusOrder: Record<string, number> = {
 
       const newPatient = patientResult.data;
       if (patientResult.error || !newPatient) { toast.error('রোগী তৈরি করতে ব্যর্থ'); setCreatingWalkin(false); return; }
+
+      // Ensure a barcode is generated for this patient (mandatory).
+      try {
+        const r = await fetch(`/api/gen-bcode?patient_id=${newPatient.id}`);
+        const d = await r.json();
+        if (d?.code) {
+          setWalkinPatient((prev) => ({ ...prev, bcode: d.code }));
+        }
+      } catch (e) {
+        console.error('[doctor-walkin] gen-bcode failed:', e);
+      }
 
       const { data: savedAppointment, error: aptError } = await supabase.from('appointments').insert({
         patient_id: newPatient.id, doctor_id: doctorData.id, date: walkinPatient.date,
@@ -1358,6 +1379,7 @@ const statusOrder: Record<string, number> = {
                 onPatientFound={handleBarcodePatient}
                 onClear={handleBarcodeClear}
                 placeholder="বারকোড স্ক্যান করুন..."
+                autoFocus
               />
             </div>
           </div>

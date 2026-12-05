@@ -23,14 +23,15 @@ export function useBarcodeScanner({ onScan, enabled = true, minLength = 4 }: Use
       const now = Date.now();
       const timeSinceLastKey = now - lastKeyTimeRef.current;
 
-      if (timeSinceLastKey > 100 && bufferRef.current.length > 0) {
+      // Scanners can be slow on busy tabs; only reset after a generous gap.
+      if (timeSinceLastKey > 400 && bufferRef.current.length > 0) {
         bufferRef.current = '';
       }
 
       lastKeyTimeRef.current = now;
 
       if (e.key === 'Enter') {
-        const code = bufferRef.current.trim();
+        const code = bufferRef.current.trim().replace(/\s+/g, '');
         if (code.length >= minLength) {
           e.preventDefault();
           e.stopPropagation();

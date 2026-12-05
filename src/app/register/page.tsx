@@ -91,6 +91,15 @@ export default function Register() {
         return;
       }
 
+      // Ensure a barcode is generated for this patient (mandatory).
+      if (data?.id) {
+        try {
+          await fetch(`/api/gen-bcode?patient_id=${data.id}`);
+        } catch (e) {
+          console.error('[register] gen-bcode failed:', e);
+        }
+      }
+
       toast.success('রেজিস্ট্রেশন সফল!');
       localStorage.setItem('userRole', 'patient');
       localStorage.setItem('patientData', JSON.stringify(data));

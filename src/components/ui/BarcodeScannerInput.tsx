@@ -2,7 +2,6 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { Scan, Search, X, Loader2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
 import { getPatientDue } from '@/lib/due';
 import toast from 'react-hot-toast';
 
@@ -34,17 +33,39 @@ export function BarcodeScannerInput({
   const submitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const lookupPatient = useCallback(async (bcode: string) => {
-    if (!bcode.trim()) return;
+    const code = (bcode || '').trim().replace(/\s+/g, '');
+    if (!code) return;
     setLookingUp(true);
     try {
-      const { data: patient, error } = await supabase
-        .from('patients')
-        .select('id, name, phone, age, bcode')
-        .eq('bcode', bcode.trim())
-        .maybeSingle();
+      let patient: { id: string; name: string; phone: string | null; age: number | null; bcode: string | null } | null = null;
+      let lastError: unknown = null;
 
-      if (error || !patient) {
-        toast.error('কোনো রোগী খুঁজে পাওয়া যায়নি');
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const res = await fetch(`/api/patient-by-bcode?code=${encodeURIComponent(code)}`);
+          if (res.ok) {
+            const json = await res.json();
+            patient = json?.patient || null;
+            break;
+          }
+          // 404 = genuine not found; don't retry.
+          if (res.status === 404) {
+            console.warn('[BarcodeScannerInput] not found, code:', code);
+            break;
+          }
+          lastError = await res.text().catch(() => res.statusText);
+          console.error('[BarcodeScannerInput] attempt', attempt, 'status', res.status, lastError, 'code:', code);
+          if (attempt < 2) await new Promise((r) => setTimeout(r, 200 * attempt));
+        } catch (err) {
+          lastError = err;
+          console.error('[BarcodeScannerInput] attempt', attempt, 'exception:', err, 'code:', code);
+          if (attempt < 2) await new Promise((r) => setTimeout(r, 200 * attempt));
+        }
+      }
+
+      if (!patient) {
+        // Generic message to the user; exact cause is in the console / Vercel logs.
+        toast.error('আবার চেষ্টা করুন!');
         return;
       }
 
@@ -57,8 +78,9 @@ export function BarcodeScannerInput({
       }
 
       window.open(`https://carescriptrx.vercel.app/dashboard/doctor/prescribe?patient_id=${patient.id}`, '_blank');
-    } catch {
-      toast.error('সার্ভার ত্রুটি');
+    } catch (err) {
+      console.error('[BarcodeScannerInput] unexpected error:', err, 'code:', code);
+      toast.error('আবার চেষ্টা করুন!');
     } finally {
       setLookingUp(false);
       setCode('');
@@ -70,7 +92,7 @@ export function BarcodeScannerInput({
     if (code.trim().length >= 4) {
       submitTimerRef.current = setTimeout(() => {
         lookupPatient(code);
-      }, 150);
+      }, 500);
     }
     return () => {
       if (submitTimerRef.current) clearTimeout(submitTimerRef.current);
