@@ -10,7 +10,7 @@ import { BarcodeScannerInput } from '@/components/ui/BarcodeScannerInput';
 import { supabase, supabase1, generateSerialNumber, withFeeTypePrefix, FEE_TYPES, getFeeTypes, getFeeAmount, numberToWords } from '@/lib/supabase';
 import { uploadToCloudinary } from '@/lib/cloudinary';
 import { getPatientDue } from '@/lib/due';
-import { getBranchId, getAptFee, getAptBranch, getSessionStart } from '@/lib/branch';
+import { getBranchId, getAptFee, getAptBranch, getSessionStart, getSessionSlots } from '@/lib/branch';
 import { fetchSavedSendMessageStart, saveSendMessageStart } from '@/lib/messageStartTimes';
 import { generateAppointmentPDF, generateAbsentPDF } from '@/lib/excel-export';
 import { setCache, getCache } from '@/lib/cache';
@@ -385,6 +385,7 @@ export default function AdminAppointments() {
   const [sendMessageStart, setSendMessageStart] = useState('');
   const [sendingAllSMS, setSendingAllSMS] = useState(false);
   const [messageStartOverride, setMessageStartOverride] = useState<string | null>(null);
+  const [sendMessageShift, setSendMessageShift] = useState<'all' | 'morning' | 'evening'>('all');
 
   // Receptionist name (saved locally)
   const [receptionistName, setReceptionistName] = useState(() => {
@@ -1257,6 +1258,7 @@ export default function AdminAppointments() {
   const handleOpenSendMessage = async () => {
     const date = filterDate || getLocalDateString();
     const saved = await fetchSavedSendMessageStart(date);
+    setSendMessageShift('all');
     setSendMessageStart(saved || getSessionStart(getBranchId(), date));
     setShowSendMessageModal(true);
   };
@@ -1272,7 +1274,7 @@ export default function AdminAppointments() {
   };
 
   const handleSendAllMessages = async () => {
-    const list = filteredAppointments.filter(a => a.status !== 'cancelled' && (a.patients?.phone || a.patientPhone));
+    const list = filteredAppointments.filter(a => a.status !== 'cancelled' && (sendMessageShift === 'all' || getAppointmentShift(a) === sendMessageShift) && (a.patients?.phone || a.patientPhone));
     if (list.length === 0) { toast.error('কোনো রোগী পাওয়া যায়নি'); return; }
     setSendingAllSMS(true);
     let ok = 0;
@@ -2820,18 +2822,44 @@ export default function AdminAppointments() {
 
       <Modal isOpen={showSendMessageModal} onClose={() => setShowSendMessageModal(false)} title="Send Message">
         <div className="space-y-5">
+          <div className="flex gap-2">
+            {(['all', 'morning', 'evening'] as const).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => {
+                  setSendMessageShift(s);
+                  const date = filterDate || getLocalDateString();
+                  if (s === 'evening') {
+                    setSendMessageStart(getSessionSlots(getBranchId(), date)[1]?.start || '17:00');
+                  } else {
+                    setSendMessageStart(messageStartOverride || getSessionStart(getBranchId(), date));
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors ${sendMessageShift === s ? 'bg-primary-600 text-white border-primary-600' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'}`}
+              >
+                {s === 'all' ? 'সব' : s === 'morning' ? 'সকাল' : 'বিকাল'}
+              </button>
+            ))}
+          </div>
           <div className="flex items-center gap-3">
             <label className="text-sm font-medium text-slate-600">শুরুর সময়</label>
             <input
               type="time"
               value={sendMessageStart}
-              onChange={(e) => { setSendMessageStart(e.target.value); saveSendMessageStart(filterDate || getLocalDateString(), e.target.value); setMessageStartOverride(e.target.value === getSessionStart(getBranchId(), filterDate || getLocalDateString()) ? null : e.target.value); }}
+              onChange={(e) => {
+                setSendMessageStart(e.target.value);
+                if (sendMessageShift !== 'evening') {
+                  saveSendMessageStart(filterDate || getLocalDateString(), e.target.value);
+                  setMessageStartOverride(e.target.value === getSessionStart(getBranchId(), filterDate || getLocalDateString()) ? null : e.target.value);
+                }
+              }}
               className="input"
             />
             <span className="text-xs text-slate-500">(ডিফল্ট: নিয়মিত সময়)</span>
           </div>
           <div className="max-h-80 overflow-y-auto space-y-2">
-            {filteredAppointments.filter(a => a.status !== 'cancelled').map((apt, idx) => (
+            {filteredAppointments.filter(a => a.status !== 'cancelled' && (sendMessageShift === 'all' || getAppointmentShift(a) === sendMessageShift)).map((apt, idx) => (
               <div key={apt.id} className="flex items-center justify-between p-2.5 bg-slate-50 rounded-lg border border-slate-200">
                 <div className="min-w-0">
                   <p className="font-medium text-sm truncate">{apt.patientName || apt.patients?.name || '-'}</p>
