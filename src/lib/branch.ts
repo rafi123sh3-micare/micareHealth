@@ -191,3 +191,39 @@ export function getAptFee(apt: any): number {
   const fee = getBranchFee(apt?.fee_type, getAptBranch(apt));
   return fee !== undefined ? fee : UNKNOWN_FEE;
 }
+
+/**
+ * Stable key for the signed-in account, used to track per-account preferences
+ * (such as the "Send Message" start time) without a database round trip.
+ */
+export function getAccountKey(): string {
+  if (typeof window === 'undefined') return getBranchId();
+  try {
+    const email = resolveEmail();
+    if (email) return email;
+  } catch {
+    // storage unavailable
+  }
+  return getBranchId();
+}
+
+/** Read a previously saved "Send Message" start time for this account + date. */
+export function getSavedSendMessageStart(date: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return localStorage.getItem(`sendMessageStart_${getAccountKey()}_${date}`);
+  } catch {
+    return null;
+  }
+}
+
+/** Persist a "Send Message" start time for this account + date. */
+export function saveSendMessageStart(date: string, time: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (time) localStorage.setItem(`sendMessageStart_${getAccountKey()}_${date}`, time);
+    else localStorage.removeItem(`sendMessageStart_${getAccountKey()}_${date}`);
+  } catch {
+    // storage unavailable
+  }
+}

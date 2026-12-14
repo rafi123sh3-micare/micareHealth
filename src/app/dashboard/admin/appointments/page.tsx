@@ -10,7 +10,8 @@ import { BarcodeScannerInput } from '@/components/ui/BarcodeScannerInput';
 import { supabase, supabase1, generateSerialNumber, withFeeTypePrefix, FEE_TYPES, getFeeTypes, getFeeAmount, numberToWords } from '@/lib/supabase';
 import { uploadToCloudinary } from '@/lib/cloudinary';
 import { getPatientDue } from '@/lib/due';
-import { getBranchId, getAptFee, getAptBranch } from '@/lib/branch';
+import { getBranchId, getAptFee, getAptBranch, getSessionStart } from '@/lib/branch';
+import { fetchSavedSendMessageStart, saveSendMessageStart } from '@/lib/messageStartTimes';
 import { generateAppointmentPDF, generateAbsentPDF } from '@/lib/excel-export';
 import { setCache, getCache } from '@/lib/cache';
 import toast from 'react-hot-toast';
@@ -379,6 +380,12 @@ export default function AdminAppointments() {
   const [smsMessage, setSmsMessage] = useState('');
   const [sendingSMS, setSendingSMS] = useState(false);
 
+  // Bulk "Send Message" for the selected appointment date
+  const [showSendMessageModal, setShowSendMessageModal] = useState(false);
+  const [sendMessageStart, setSendMessageStart] = useState('');
+  const [sendingAllSMS, setSendingAllSMS] = useState(false);
+  const [messageStartOverride, setMessageStartOverride] = useState<string | null>(null);
+
   // Receptionist name (saved locally)
   const [receptionistName, setReceptionistName] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -403,6 +410,15 @@ export default function AdminAppointments() {
     if (loadedFilterDate.current === filterDate) return;
     loadedFilterDate.current = filterDate;
     loadData(false);
+  }, [filterDate]);
+
+  // Keep the "Send Message" start override in sync with the selected date.
+  useEffect(() => {
+    let active = true;
+    fetchSavedSendMessageStart(filterDate || getLocalDateString()).then((v) => {
+      if (active) setMessageStartOverride(v);
+    });
+    return () => { active = false; };
   }, [filterDate]);
 
   // Eagerly prefetch history templates for instant History modal
@@ -621,7 +637,8 @@ export default function AdminAppointments() {
           getAptBranch(apt),
           apt.date,
           apt.serial_number || '1',
-          apt.shift
+          apt.shift,
+          messageStartOverride
         );
       });
     });
@@ -802,21 +819,7 @@ export default function AdminAppointments() {
           });
         } catch (e) {}
 
-        try {
-          const patientPhone = apt.patients?.phone;
-          if (patientPhone) {
-            const smsText = buildConfirmationSMS(
-              apt.doctors?.name || '',
-              getAptBranch(apt),
-              apt.date,
-              savedAppointment?.serial_number || updateData.serial_number || apt.serial_number || '',
-              savedAppointment?.shift || apt.shift
-            );
-            await sendSMS(patientPhone, smsText);
-          }
-        } catch (e) {
-          console.error('SMS sending error:', e);
-        }
+        // SMS is no longer sent on confirmation; use the "Send Message" button on the appointment date.
 
         if (apt.type === 'teleconsult') {
           try {
@@ -1072,20 +1075,7 @@ export default function AdminAppointments() {
       });
       setShowQRModal(true);
 
-      if (walkinPatient.phone) {
-        try {
-          const smsText = buildConfirmationSMS(
-            walkinDoctor?.name || '',
-            walkinBranch,
-            walkinPatient.date,
-            savedAppointment?.serial_number || serialNumber || '',
-            savedAppointment?.shift || (walkinBranch === 'shyamoli' ? walkinPatient.shift : null)
-          );
-          await sendSMS(walkinPatient.phone, smsText);
-        } catch (e) {
-          console.error('Walkin SMS error:', e);
-        }
-      }
+      // SMS is no longer sent on walk-in creation; use the "Send Message" button on the appointment date.
       setShowWalkinModal(false);
       setWalkinPatient({ name: '', phone: '', age: 0, sex: 'male', doctor_id: '', type: 'in-person', date: getLocalDateString(), time: '', reason: '', compliant: '', bcode: '', fee_type: 'new', advance: 0, shift: '', branch: getBranchId() });
       loadData();
@@ -1262,6 +1252,52 @@ export default function AdminAppointments() {
       apt.shift
     ));
     setShowSMSModal(true);
+  };
+
+  const handleOpenSendMessage = async () => {
+    const date = filterDate || getLocalDateString();
+    const saved = await fetchSavedSendMessageStart(date);
+    setSendMessageStart(saved || getSessionStart(getBranchId(), date));
+    setShowSendMessageModal(true);
+  };
+
+  const formatSendMessageTime = (start: string, position: number) => {
+    const [rawH, rawM] = (start || '09:00').split(':').map(Number);
+    const totalMin = (rawH || 9) * 60 + (rawM || 0) + Math.max(0, position) * 5;
+    const h = Math.floor(totalMin / 60) % 24;
+    const m = totalMin % 60;
+    const period = h >= 12 ? 'PM' : 'AM';
+    const disp = h % 12 || 12;
+    return `${String(disp).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+  };
+
+  const handleSendAllMessages = async () => {
+    const list = filteredAppointments.filter(a => a.status !== 'cancelled' && (a.patients?.phone || a.patientPhone));
+    if (list.length === 0) { toast.error('কোনো রোগী পাওয়া যায়নি'); return; }
+    setSendingAllSMS(true);
+    let ok = 0;
+    for (let i = 0; i < list.length; i++) {
+      const apt = list[i];
+      const phone = apt.patients?.phone || apt.patientPhone || '';
+      if (!phone) continue;
+      const time = formatSendMessageTime(sendMessageStart, i);
+      const msg = buildConfirmationSMS(
+        apt.doctors?.name || apt.doctorName || '',
+        getAptBranch(apt),
+        apt.date,
+        apt.serial_number || '',
+        apt.shift,
+        time
+      );
+      try {
+        const res = await sendSMS(phone, msg);
+        if (res) ok++;
+      } catch (e) {
+        console.error('Send message error:', e);
+      }
+    }
+    setSendingAllSMS(false);
+    toast.success(`${ok} টি মেসেজ পাঠানো হয়েছে`);
   };
 
   const handleSendSMS = async () => {
@@ -1583,6 +1619,7 @@ export default function AdminAppointments() {
           <div className="flex items-center gap-2">
             <Button variant="secondary" onClick={handleExportPDF}><Download className="w-5 h-5" /> PDF</Button>
             <Button variant="secondary" onClick={handleExportAbsentPDF} title="যারা পরিশোধ করেনি (Paid 0 / Refund 0)"><Download className="w-5 h-5" /> Absent PDF</Button>
+            <Button variant="secondary" onClick={handleOpenSendMessage}><MessageCircle className="w-5 h-5" /> Send Message</Button>
             <Button           onClick={() => { setShowWalkinModal(true); setPrevCheckResults([]); setPrevChecked(false); setWalkinPatient(p => ({...p, branch: getBranchId()})); }}>
               <Plus className="w-5 h-5" /> নতুন অ্যাপয়েন্টমেন্ট
             </Button>
@@ -2779,6 +2816,36 @@ export default function AdminAppointments() {
             </div>
           </div>
         )}
+      </Modal>
+
+      <Modal isOpen={showSendMessageModal} onClose={() => setShowSendMessageModal(false)} title="Send Message">
+        <div className="space-y-5">
+          <div className="flex items-center gap-3">
+            <label className="text-sm font-medium text-slate-600">শুরুর সময়</label>
+            <input
+              type="time"
+              value={sendMessageStart}
+              onChange={(e) => { setSendMessageStart(e.target.value); saveSendMessageStart(filterDate || getLocalDateString(), e.target.value); setMessageStartOverride(e.target.value === getSessionStart(getBranchId(), filterDate || getLocalDateString()) ? null : e.target.value); }}
+              className="input"
+            />
+            <span className="text-xs text-slate-500">(ডিফল্ট: নিয়মিত সময়)</span>
+          </div>
+          <div className="max-h-80 overflow-y-auto space-y-2">
+            {filteredAppointments.filter(a => a.status !== 'cancelled').map((apt, idx) => (
+              <div key={apt.id} className="flex items-center justify-between p-2.5 bg-slate-50 rounded-lg border border-slate-200">
+                <div className="min-w-0">
+                  <p className="font-medium text-sm truncate">{apt.patientName || apt.patients?.name || '-'}</p>
+                  <p className="text-xs text-slate-500">{apt.serial_number || '-'} · {apt.doctorName || apt.doctors?.name || '-'}</p>
+                </div>
+                <span className="text-sm font-semibold text-primary-700">{formatSendMessageTime(sendMessageStart, idx)}</span>
+              </div>
+            ))}
+          </div>
+          <div className="flex gap-3">
+            <Button variant="secondary" onClick={() => setShowSendMessageModal(false)} className="flex-1">বাতিল</Button>
+            <Button onClick={handleSendAllMessages} loading={sendingAllSMS} className="flex-1 !bg-sky-500 hover:!bg-sky-600">Send Message</Button>
+          </div>
+        </div>
       </Modal>
 
       <Modal isOpen={showSMSModal} onClose={() => { setShowSMSModal(false); setSmsAppointment(null); }} title="SMS পাঠান">

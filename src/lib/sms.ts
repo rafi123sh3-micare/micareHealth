@@ -115,7 +115,8 @@ export function calculateAppointmentExpectedTime(
   branch: BranchId | string | undefined,
   date: string,
   serialNumber: string,
-  shift?: string | null
+  shift?: string | null,
+  overrideStart?: string | null
 ): string {
   const slots = getSessionSlots(branch, date);
   const seq = parseInt(extractSerialNumber(serialNumber), 10);
@@ -128,7 +129,9 @@ export function calculateAppointmentExpectedTime(
   const forcedIdx = getSessionIndexForShift(branch, date, effectiveShift);
   if (forcedIdx !== null && slots[forcedIdx]) {
     // Serials are numbered per shift (M or E suffix), so position counts from this session's start.
-    return formatExpectedTime(slots[forcedIdx].start, position);
+    // An edited "Send Message" start time only moves the morning session; evening keeps its own start.
+    const start = (forcedIdx === 0 && overrideStart) ? overrideStart : slots[forcedIdx].start;
+    return formatExpectedTime(start, position);
   }
 
   // Fallback: count from the last session if shift couldn't be determined.
@@ -160,10 +163,11 @@ export function buildConfirmationSMS(
   branch: BranchId | string | undefined,
   date: string,
   serialNumber: string,
-  shift?: string | null
+  shift?: string | null,
+  expectedTimeOverride?: string
 ): string {
   const formattedDate = formatDateEnglish(date);
-  const expectedTime = calculateAppointmentExpectedTime(branch, date, serialNumber, shift);
+  const expectedTime = expectedTimeOverride || calculateAppointmentExpectedTime(branch, date, serialNumber, shift);
   const serial = extractSerialNumber(serialNumber);
 
   return `Your appointment has been confirmed.
